@@ -4,6 +4,8 @@ import re
 import sys
 from collections.abc import Container, Mapping
 
+from omegaconf import DictConfig, ListConfig
+
 # A token is written as `@{name}`. The braces delimit the name, so a token can be followed
 # directly by literal text, e.g. `@{task}_@{task_description}` or `@{shot}_01`. OmegaConf's
 # `${...}` interpolation is never treated as a token.
@@ -130,3 +132,29 @@ def resolve_optional_groups(text: str, available: Container[str]) -> str:
         return "" if between_slashes else slash
 
     return _OPTIONAL_GROUP_WITH_SLASH_PATTERN.sub(replace, text)
+
+
+def get_all_keys(conf: DictConfig | ListConfig, parent: str = "") -> list[str]:
+    """Recursively get all keys from selected config and return a list of keys
+    with dot notations for nested keys.
+
+    Args:
+        conf (DictConfig | ListConfig): Config to get keys from.
+        parent (str): Parent key, used for nested keys (default: "").
+
+    Returns:
+        list[str]: List of keys with dot notations for nested keys.
+    """
+    keys: list[str] = []
+
+    if isinstance(conf, DictConfig):
+        for k, v in conf.items():
+            full_key = f"{parent}.{k}" if parent else str(k)
+            keys.append(full_key)
+            keys.extend(get_all_keys(v, full_key))
+    elif isinstance(conf, ListConfig):
+        for i, item in enumerate(conf):
+            full_key = f"{parent}[{i}]" if parent else f"[{i}]"
+            keys.append(full_key)
+            keys.extend(get_all_keys(item, full_key))
+    return keys

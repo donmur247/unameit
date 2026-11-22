@@ -13,6 +13,7 @@ from unameit.util import (
     TOKEN_PATTERN,
     current_os,
     find_tokens_from_template,
+    get_all_keys,
     resolve_optional_groups,
     strip_boundary_slashes,
     substitute_tokens,
@@ -74,12 +75,30 @@ class UNameIt:
 
     @property
     def tokens(self) -> list[str]:
-        """Property to return tokens.
+        """Property to return token keys from the config.
 
         Returns:
             list[str]: List of tokens.
         """
         return [str(k) for k in self._tokens]
+
+    @property
+    def templates(self) -> list[str]:
+        """Property to return main template keys from the config.
+
+        Returns:
+            list[str]: List of main template keys.
+        """
+        return [str(k) for k in self._templates]
+
+    @property
+    def all_templates(self) -> list[str]:
+        """Property to return all template keys from the config.
+
+        Returns:
+            list[str]: List of all template keys.
+        """
+        return get_all_keys(self._templates)
 
     def _validate(self) -> None:
         """Validate the config after loading."""
