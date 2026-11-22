@@ -24,6 +24,9 @@ logger = Logger(__name__)
 class UNameIt:
     """Core class definition of UNameIt."""
 
+    TEMPLATE_KEY = "templates"
+    TOKEN_KEY = "tokens"
+
     def __init__(self, config_dir: str) -> None:
         """Constructor method."""
         self._config_dir: Path = Path(config_dir)
@@ -69,16 +72,25 @@ class UNameIt:
         """
         return self._conf
 
+    @property
+    def tokens(self) -> list[str]:
+        """Property to return tokens.
+
+        Returns:
+            list[str]: List of tokens.
+        """
+        return [str(k) for k in self._tokens]
+
     def _validate(self) -> None:
         """Validate the config after loading."""
         if not self._conf:
             raise ValueError("No config loaded")
 
         sections = self._conf.keys()
-        if "templates" not in sections:
+        if self.TEMPLATE_KEY not in sections:
             raise ValueError("No templates section in config")
 
-        if "tokens" not in sections:
+        if self.TOKEN_KEY not in sections:
             raise ValueError("No tokens section in config")
 
         self._validate_os_mappings()
