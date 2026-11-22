@@ -1,5 +1,6 @@
 """Test suite for UNameIt core library."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -309,6 +310,107 @@ def test_unameit_optional_token_round_trip(unameit_config: UNameIt, payload: dic
     """Test building and then extracting an optional token gives back the same payload."""
     path = unameit_config.build_path("assets.texture_name", payload)
     assert unameit_config.extract_path("assets.texture_name", path) == payload
+
+
+def test_unameit_get_regex_template_project_root(unameit_config: UNameIt):
+    """Test tokens become named groups, using the default or the pattern as their value."""
+    assert unameit_config.get_regex_template("project_root") == (
+        r"(?P<root>/projects)/(?P<project>(?:[a-zA-Z0-9-])+)"
+    )
+
+
+def test_unameit_get_regex_template_os_default(unameit_config: UNameIt, set_os):
+    """Test the default for a token without a pattern is the one for the current OS."""
+    set_os("windows")
+    assert unameit_config.get_regex_template("project_root") == (
+        r"(?P<root>P:)/(?P<project>(?:[a-zA-Z0-9-])+)"
+    )
+
+
+def test_unameit_get_regex_template_escapes_literal_text(unameit_config: UNameIt):
+    """Test literal text in a template is escaped, so it matches literally."""
+    unameit_config._templates["ext"] = "@{material_name}.exr"
+    assert unameit_config.get_regex_template("ext") == (
+        r"(?P<material_name>(?:[a-zA-Z0-9-])+)\.exr"
+    )
+
+
+def test_unameit_get_regex_template_optional_group(unameit_config: UNameIt):
+    """Test optional bracket groups become optional regex groups."""
+    assert unameit_config.get_regex_template("assets.texture_name") == (
+        r"(?P<material_name>(?:[a-zA-Z0-9-])+)_(?P<channel_name>(?:[a-zA-Z])+)"
+        r"(?:\.(?P<udim>(?:\d{4})+))?(?P<extension>(?:\.[a-z]+)+)"
+    )
+
+
+@pytest.mark.parametrize("name", ["", "nonexistent", "assets", "empty_template"])
+def test_unameit_get_regex_template_not_found_returns_none(
+    unameit_config: UNameIt, name: str
+):
+    """Test get_regex_template() returns None for empty, missing, or empty template names."""
+    assert unameit_config.get_regex_template(name) is None
+
+
+def test_unameit_get_regex_template_pattern_wins_over_default(unameit_config: UNameIt):
+    """Test a token with both a pattern and a default uses the pattern."""
+    unameit_config._templates["variant"] = "@{asset_variant}"
+    assert unameit_config.get_regex_template("variant") == (
+        "(?P<asset_variant>(?:[a-zA-Z0-9-])+)"
+    )
+
+
+def test_unameit_get_regex_template_unresolved_token_is_kept(unameit_config: UNameIt):
+    """Test a token with neither a pattern nor a default is kept as its reference."""
+    unameit_config._templates["plain"] = "@{nothing}/@{project}"
+    assert unameit_config.get_regex_template("plain") == (
+        r"@\{nothing\}/(?P<project>(?:[a-zA-Z0-9-])+)"
+    )
+
+
+def test_unameit_get_regex_template_bracket_without_token_is_literal(
+    unameit_config: UNameIt,
+):
+    """Test brackets without a token are escaped literal text."""
+    unameit_config._templates["literal"] = "@{project}[raw]"
+    assert unameit_config.get_regex_template("literal") == (
+        r"(?P<project>(?:[a-zA-Z0-9-])+)\[raw\]"
+    )
+
+
+def test_unameit_get_regex_template_optional_segment_between_slashes(
+    unameit_config: UNameIt,
+):
+    """Test an optional segment between slashes owns one of the slashes in the regex."""
+    unameit_config._templates["segment_path"] = "@{root}/[@{shot}]/@{name}"
+    assert unameit_config.get_regex_template("segment_path") == (
+        r"(?P<root>/projects)/(?:(?P<shot>(?:[a-zA-Z0-9])+)/)?@\{name\}"
+    )
+
+
+def test_unameit_get_regex_template_repeated_token(unameit_config: UNameIt):
+    """Test a repeated token is a back reference to its first named group."""
+    unameit_config._templates["twice"] = "@{project}/@{project}"
+    assert unameit_config.get_regex_template("twice") == (
+        r"(?P<project>(?:[a-zA-Z0-9-])+)/(?P=project)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "path"),
+    [
+        ("project_root", "/projects/MYPUPPIES"),
+        ("assets.name_root", "/projects/MYPUPPIES/assets/chr/shaggyDog"),
+        ("assets.texture_name", "brick_diffuse.1001.exr"),
+    ],
+)
+def test_unameit_get_regex_template_matches_extract_path(
+    unameit_config: UNameIt, name: str, path: str
+):
+    """Test the regex groups for a path are the same as extract_path() returns."""
+    match = re.fullmatch(unameit_config.get_regex_template(name), path)
+    assert match is not None
+    groups = {key: value for key, value in match.groupdict().items() if value is not None}
+    assert groups == unameit_config.extract_path(name, path)
 
 
 def test_unameit_build_path_unknown_template_returns_none(unameit_config: UNameIt):

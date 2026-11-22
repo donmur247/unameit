@@ -1,6 +1,7 @@
 """Core library of UNameIt."""
 
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -215,12 +216,25 @@ class UNameIt:
             str: Search pattern string.
         """
         end = len(template) if end is None else end
-        return self._span_pattern(template, 0, end, set())
+        seen: set[str] = set()
+
+        def render(token: str, match: re.Match[str]) -> str:
+            if token in seen:
+                # Repeated token: use a back reference so it must match the same value.
+                return f"(?P={token})"
+            seen.add(token)
+            return self._token_group(token, template, match)
+
+        return self._span_pattern(template, 0, end, render)
 
     def _span_pattern(
-        self, template: str, start: int, stop: int, seen: set[str]
+        self,
+        template: str,
+        start: int,
+        stop: int,
+        render: Callable[[str, re.Match[str]], str],
     ) -> str:
-        """Build the search pattern for template[start:stop], with its optional groups.
+        """Build the regex for template[start:stop], with its optional groups.
 
         Optional groups become optional regex groups. A group that sits between two slashes
         owns the second one, so that slash is part of the optional part, the same way
@@ -230,10 +244,11 @@ class UNameIt:
             template (str): Template string the span belongs to.
             start (int): Start of the span in template.
             stop (int): End of the span in template (exclusive).
-            seen (set[str]): Token names already matched, shared across the whole pattern.
+            render (Callable[[str, re.Match[str]], str]): Returns the regex for one token
+                reference, given the token name and its match in template.
 
         Returns:
-            str: Search pattern string for the span.
+            str: Regex string for the span.
         """
         search_pattern = ""
         pos = start
@@ -246,37 +261,36 @@ class UNameIt:
                 and group.end() < stop
                 and template[group.end()] == "/"
             )
-            search_pattern += self._tokens_pattern(template, pos, group.start(), seen)
-            inner = self._tokens_pattern(template, group.start(1), group.end(1), seen)
+            search_pattern += self._tokens_pattern(template, pos, group.start(), render)
+            inner = self._tokens_pattern(template, group.start(1), group.end(1), render)
             search_pattern += f"(?:{inner}/)?" if owns_slash else f"(?:{inner})?"
             pos = group.end() + 1 if owns_slash else group.end()
-        return search_pattern + self._tokens_pattern(template, pos, stop, seen)
+        return search_pattern + self._tokens_pattern(template, pos, stop, render)
 
     def _tokens_pattern(
-        self, template: str, start: int, stop: int, seen: set[str]
+        self,
+        template: str,
+        start: int,
+        stop: int,
+        render: Callable[[str, re.Match[str]], str],
     ) -> str:
-        """Build the search pattern for a span of template that has no optional groups.
+        """Build the regex for a span of template that has no optional groups.
 
         Args:
             template (str): Template string the span belongs to.
             start (int): Start of the span in template.
             stop (int): End of the span in template (exclusive).
-            seen (set[str]): Token names already matched, shared across the whole pattern.
+            render (Callable[[str, re.Match[str]], str]): Returns the regex for one token
+                reference, given the token name and its match in template.
 
         Returns:
-            str: Search pattern string for the span.
+            str: Regex string for the span.
         """
         search_pattern = ""
         pos = start
         for match in TOKEN_PATTERN.finditer(template, start, stop):
             search_pattern += re.escape(template[pos : match.start()])
-            token = match.group(1)
-            if token in seen:
-                # Repeated token: use a back reference so it must match the same value.
-                search_pattern += f"(?P={token})"
-            else:
-                seen.add(token)
-                search_pattern += self._token_group(token, template, match)
+            search_pattern += render(match.group(1), match)
             pos = match.end()
         return search_pattern + re.escape(template[pos:stop])
 
@@ -302,6 +316,35 @@ class UNameIt:
         if token_conf is not None and "pattern" in token_conf:
             return f"(?P<{token}>(?:{token_conf.pattern})+)"
         return f"(?P<{token}>[^/]+)"
+
+    def _token_value_regex(
+        self, token: str, template: str, match: re.Match[str]
+    ) -> str | None:
+        """Return the regex for a token's value in a regex template.
+
+        A token with a pattern uses the pattern, repeated one or more times as extract_path()
+        does. Otherwise a token with a default uses its default for the current OS, as literal
+        text.
+
+        Args:
+            token (str): Token name.
+            template (str): Template the reference belongs to.
+            match (re.Match[str]): Match of the `@{token}` reference in template.
+
+        Returns:
+            str | None: Regex for the token's value, or None if the token has neither a pattern
+                nor a default.
+        """
+        token_conf = self._tokens.get(token)
+        pattern = token_conf.get("pattern") if token_conf is not None else None
+        if pattern is not None:
+            return f"(?:{pattern})+"
+        default = self._resolve_default(token)
+        if default is not None:
+            has_lead = match.start() > 0 and template[match.start() - 1] == "/"
+            has_trail = template[match.end() : match.end() + 1] == "/"
+            return re.escape(strip_boundary_slashes(default, has_lead, has_trail))
+        return None
 
     def _get_template(self, template_name: str) -> str | None:
         """Return the template string for a template name.
@@ -334,6 +377,37 @@ class UNameIt:
             return None
         template = OmegaConf.select(self._templates, template_name)
         return template if isinstance(template, str) else None
+
+    def get_regex_template(self, template_name: str) -> str | None:
+        """Get raw regex template string from provided template name. It will try to resolve
+        any token references in the template string with the token's regex pattern if defined.
+        A token without a pattern uses its default value for the current OS, as literal text. A
+        token with neither is kept as its reference. Each resolved token is a named group, built
+        the same way extract_path() builds them. Optional bracket groups become optional.
+
+        Args:
+            template_name (str): Template name to look up. Dots select nested templates, e.g.
+                `assets.root`.
+
+        Returns:
+            str | None: The raw regex template string, or None if the name is empty or not found.
+        """
+        template = self.get_raw_template(template_name)
+        if not template:
+            return None
+
+        seen: set[str] = set()
+
+        def render(token: str, match: re.Match[str]) -> str:
+            value = self._token_value_regex(token, template, match)
+            if value is None:
+                return re.escape(f"@{{{token}}}")  # No value, so keep the reference.
+            if token in seen:
+                return f"(?P={token})"  # Repeated token: it must match the same value.
+            seen.add(token)
+            return f"(?P<{token}>{value})"
+
+        return self._span_pattern(template, 0, len(template), render)
 
     def load(self, config_file: str) -> None:
         """Load config from provided config file.
