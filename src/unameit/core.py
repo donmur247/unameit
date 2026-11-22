@@ -320,6 +320,21 @@ class UNameIt:
         template = OmegaConf.select(self._templates, template_name)
         return template if isinstance(template, str) else None
 
+    def get_raw_template(self, template_name: str) -> str | None:
+        """Get raw template string from provided template name. This will return unresolved
+        template string as-is, without any interpolation or resolution.
+
+        Args:
+            template_name (str): Template name to look up.
+
+        Returns:
+            str | None: The raw template string, or None if the name is empty or not found.
+        """
+        if not template_name:
+            return None
+        template = OmegaConf.select(self._templates, template_name)
+        return template if isinstance(template, str) else None
+
     def load(self, config_file: str) -> None:
         """Load config from provided config file.
 
