@@ -363,6 +363,36 @@ class UNameIt:
         template = OmegaConf.select(self._templates, template_name)
         return template if isinstance(template, str) else None
 
+    def _match_prefix(
+        self, template: str, path: str
+    ) -> tuple[dict[str, Any], int, int] | None:
+        """Match the longest leading part of a template against the start of the path.
+
+        Args:
+            template (str): Template string to match.
+            path (str): Path string to match against.
+
+        Returns:
+            tuple[dict[str, Any], int, int] | None: A tuple of tokens, cut position, and match end position, or None if no match is found.
+        """
+        groups = [group.span() for group in OPTIONAL_GROUP_PATTERN.finditer(template)]
+        cuts = [
+            i
+            for i, char in enumerate(template)
+            if char == "/"
+            and i > 0
+            and not any(start < i < end for start, end in groups)
+        ]
+        cuts.append(len(template))
+
+        for cut in reversed(cuts):
+            pattern = self._build_search_pattern_from_template(template, cut)
+            matched = re.match(pattern + r"(?=/|\Z)", path)
+            if matched is not None:
+                tokens = {k: v for k, v in matched.groupdict().items() if v is not None}
+                return tokens, cut, matched.end()
+        return None
+
     def get_raw_template(self, template_name: str) -> str | None:
         """Get raw template string from provided template name. This will return unresolved
         template string as-is, without any interpolation or resolution.
@@ -522,3 +552,47 @@ class UNameIt:
             remainder = path[matched.end() :]
         result["not_matched"] = [part for part in remainder.split("/") if part]
         return result
+
+    def extract_possible_matches(self, path: str) -> list[dict[str, Any]]:
+        """Extract all possible matches from provided path. This method will return a list
+        of all possible matches, each with a `matched` key containing the matched path,
+        the name of the matching template, and
+        a `not_matched` key containing any remaining path that could not be matched.
+
+        Args:
+            path (str): The path to extract matches from.
+
+        Returns:
+            list[dict[str, Any]]: A list of all possible matches, each with a `matched` key
+                and a `not_matched` key.
+        """
+        candidates: list[tuple[tuple[int, bool], str, dict[str, Any], list[str]]] = []
+        template_names = get_all_keys(self._templates)
+        for name in template_names:
+            template = self.get_raw_template(name)
+            if not template:
+                continue
+
+            found = self._match_prefix(template, path)
+            if found is None:
+                continue
+
+            tokens, template_end, path_end = found
+            literal: int = path_end - sum(len(value) for value in tokens.values())
+            rank: tuple[int, bool] = (literal, template_end == len(template))
+            not_matched: list[str] = [
+                part for part in path[path_end:].split("/") if part
+            ]
+            candidates.append((rank, name, tokens, not_matched))
+
+        if not candidates:
+            return []
+
+        best = max(rank for rank, _, _, _ in candidates)
+        return [
+            {**tokens, "not_matched": not_matched, "template_name": name}
+            for rank, name, tokens, not_matched in sorted(
+                candidates, key=lambda x: x[1]
+            )
+            if rank == best
+        ]
