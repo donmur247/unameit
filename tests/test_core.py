@@ -773,3 +773,109 @@ def test_unameit_validate_os_allows_empty_and_null(unameit_obj: UNameIt):
         unameit_obj, {"root": {"os": {"linux": "", "windows": "P:", "macos": None}}}
     )
     assert unameit_obj._validate() is None
+
+
+def test_unameit_extract_possible_matches_exact_path(unameit_config: UNameIt):
+    """Test a path that fully matches one template returns only that template."""
+    path = "/projects/MYPUPPIES/assets/chr/shaggydog"
+    assert unameit_config.extract_possible_matches(path) == [
+        {
+            "root": "/projects",
+            "project": "MYPUPPIES",
+            "asset_category": "chr",
+            "asset_name": "shaggydog",
+            "not_matched": [],
+            "template_name": "assets.name_root",
+        }
+    ]
+
+
+def test_unameit_extract_possible_matches_extra_elements(unameit_config: UNameIt):
+    """Test a path longer than a template returns it with the leftover elements."""
+    path = "/projects/MYPUPPIES/assets/chr/shaggydog/main/work/extra"
+    results = unameit_config.extract_possible_matches(path)
+    assert [result["template_name"] for result in results] == ["assets.work_root"]
+    assert results[0]["asset_variant"] == "main"
+    assert results[0]["not_matched"] == ["extra"]
+
+
+def test_unameit_extract_possible_matches_prefers_literal_characters(
+    unameit_config: UNameIt,
+):
+    """Test a template matching more literal characters wins over one that captures them."""
+    path = "/projects/MYPUPPIES/assets/chr/shaggyDog/main/work/model_main/maya"
+    results = unameit_config.extract_possible_matches(path)
+    assert [result["template_name"] for result in results] == ["assets.maya_work_root"]
+
+
+def test_unameit_extract_possible_matches_partial_template_loses_tie(
+    unameit_config: UNameIt,
+):
+    """Test a template matching only part of the path loses to one matching it whole."""
+    path = "/projects/MYPUPPIES/assets/chr/shaggydog"
+    results = unameit_config.extract_possible_matches(path)
+    assert "assets.variant_root" not in [result["template_name"] for result in results]
+
+
+def test_unameit_extract_possible_matches_no_match_returns_empty(
+    unameit_config: UNameIt,
+):
+    """Test a path that no template matches returns an empty list."""
+    assert unameit_config.extract_possible_matches("/shows/MYPUPPIES/assets") == []
+
+
+def test_unameit_extract_possible_matches_only_root_returns_empty(
+    unameit_config: UNameIt,
+):
+    """Test a path that only matches a root, with no literal characters, returns nothing."""
+    assert unameit_config.extract_possible_matches("/projects") == []
+
+
+def test_unameit_extract_possible_matches_os_root(unameit_config: UNameIt, set_os):
+    """Test the root for the current OS is used when matching a path."""
+    set_os("windows")
+    results = unameit_config.extract_possible_matches(
+        "P:/MYPUPPIES/assets/chr/shaggydog"
+    )
+    assert [result["template_name"] for result in results] == ["assets.name_root"]
+    assert (
+        unameit_config.extract_possible_matches("/projects/MYPUPPIES/assets/chr/shaggydog")
+        == []
+    )
+
+
+def test_unameit_extract_possible_matches_optional_group(unameit_config: UNameIt):
+    """Test a path with an optional token matches the template with that token set."""
+    results = unameit_config.extract_possible_matches("brick_diffuse.1001.exr")
+    assert [result["template_name"] for result in results] == ["assets.texture_name"]
+    assert results[0]["udim"] == "1001"
+
+
+def test_unameit_extract_possible_matches_ties_sorted_by_name(
+    unameit_config: UNameIt,
+):
+    """Test templates tied on the best ranking are all returned, sorted by name."""
+    unameit_config._templates["alias"] = "@{root}/@{project}"
+    results = unameit_config.extract_possible_matches("/projects/MYPUPPIES")
+    assert [result["template_name"] for result in results] == ["alias", "project_root"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/projects/MYPUPPIES/assets/chr/shaggydog",
+        "/projects/MYPUPPIES/assets/chr/shaggydog/main/work/extra",
+        "/projects/MYPUPPIES/assets/chr/shaggyDog/main/work/model_main/maya",
+        "brick_diffuse.1001.exr",
+    ],
+)
+def test_unameit_extract_possible_matches_same_as_extract_path(
+    unameit_config: UNameIt, path: str
+):
+    """Test each result equals extract_path(exact=False) for its template, plus template_name."""
+    results = unameit_config.extract_possible_matches(path)
+    assert results
+    for result in results:
+        name = result["template_name"]
+        tokens = {key: value for key, value in result.items() if key != "template_name"}
+        assert tokens == unameit_config.extract_path(name, path, exact=False)

@@ -526,49 +526,34 @@ class UNameIt:
                 result = {k: v for k, v in matched.groupdict().items() if v is not None}
             return result
 
-        # Try the longest template prefix first. Prefixes end at a template "/" separator outside
-        # optional groups (or at the end of the template), and the match must be followed by "/"
-        # or the end of the path, so a token never matches part of a path element.
-        groups = [group.span() for group in OPTIONAL_GROUP_PATTERN.finditer(template)]
-        cuts = [
-            i
-            for i, char in enumerate(template)
-            if char == "/"
-            and i > 0
-            and not any(start < i < end for start, end in groups)
-        ]
-        cuts.append(len(template))
-        matched: re.Match[str] | None = None
-        for cut in reversed(cuts):
-            search_pattern = self._build_search_pattern_from_template(template, cut)
-            matched = re.match(search_pattern + r"(?=/|\Z)", path)
-            if matched:
-                break
-        logger.debug("Extract pattern: %s", search_pattern)
-
-        remainder = path
-        if matched:
-            result = {k: v for k, v in matched.groupdict().items() if v is not None}
-            remainder = path[matched.end() :]
-        result["not_matched"] = [part for part in remainder.split("/") if part]
-        return result
+        # Match the longest leading part of the template; the rest of the path is not_matched.
+        found = self._match_prefix(template, path)
+        if found is None:
+            return {"not_matched": [part for part in path.split("/") if part]}
+        tokens, _, path_end = found
+        return {
+            **tokens,
+            "not_matched": [part for part in path[path_end:].split("/") if part],
+        }
 
     def extract_possible_matches(self, path: str) -> list[dict[str, Any]]:
-        """Extract all possible matches from provided path. This method will return a list
-        of all possible matches, each with a `matched` key containing the matched path,
-        the name of the matching template, and
-        a `not_matched` key containing any remaining path that could not be matched.
+        """Extract the path with every template that partially matches it.
+
+        Each result is what extract_path(exact=False) returns for that template, plus
+        `template_name`. Only the best matches are returned: the templates matching the most
+        literal characters, then the templates matched as a whole. Sorted by template name.
 
         Args:
             path (str): The path to extract matches from.
 
         Returns:
-            list[dict[str, Any]]: A list of all possible matches, each with a `matched` key
-                and a `not_matched` key.
+            list[dict[str, Any]]: One dictionary per best matching template, with its matched
+                tokens, a `not_matched` key listing the path elements left over, and a
+                `template_name` key. Empty if no template matches, or if the best match has no
+                literal characters (only root or token values matched).
         """
         candidates: list[tuple[tuple[int, bool], str, dict[str, Any], list[str]]] = []
-        template_names = get_all_keys(self._templates)
-        for name in template_names:
+        for name in self.all_templates:
             template = self.get_raw_template(name)
             if not template:
                 continue
@@ -589,6 +574,9 @@ class UNameIt:
             return []
 
         best = max(rank for rank, _, _, _ in candidates)
+        best_literal, _ = best
+        if best_literal == 0:
+            return []  # Only root or token values matched, nothing specific.
         return [
             {**tokens, "not_matched": not_matched, "template_name": name}
             for rank, name, tokens, not_matched in sorted(
